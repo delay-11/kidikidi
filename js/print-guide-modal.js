@@ -115,8 +115,22 @@
       drawExampleDesign(c, size.w, size.h, shape, el.dataset.placementExample);
 
       if (el.dataset.view === "mockup") {
-        // 키캡 밖(캔버스 부분)도 배경색 그대로
-        paintKeycapMockup(c, size.w, size.h, shape, scale, { outsideAlpha: 0 });
+        // 편집 화면 목업과 같게: 옆면에는 실제로 찍히는 정도(가이드선까지 = 절반, 캔버스 끝까지 = 전부)를
+        // 눌러 담아 보여주고, 키캡 밖은 가려 키캡만 보이게. 옆면에 담을 원본으로 예시 그림을 따로 한 장 그림
+        const k = Math.max(1, Math.min(3, scale));
+        const src = document.createElement("canvas");
+        src.width = Math.max(1, Math.round(size.w * k));
+        src.height = Math.max(1, Math.round(size.h * k));
+        const sc = src.getContext("2d");
+        if (sc) {
+          sc.setTransform(k, 0, 0, k, 0, 0);
+          drawExampleDesign(sc, size.w, size.h, shape, el.dataset.placementExample);
+        }
+        paintKeycapMockup(c, size.w, size.h, shape, scale, {
+          outsideAlpha: 1,
+          wallSource: sc ? src : null,
+          wallShade: 0.45,
+        });
         if (shape.isMao) strokeSafeLine(c, shape, profile);
       } else {
         c.save();
