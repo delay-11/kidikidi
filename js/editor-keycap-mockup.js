@@ -193,8 +193,11 @@ function drawKeycapMockup() {
 
   // 에디터에서는 키캡 밖(캔버스 부분)도 덮지 않고 실제 배경색 그대로 보여줌
   // (예전엔 옅게 덮어서 배경색보다 연한 색으로 보였음)
+  // 키캡 밖(캔버스 부분)은 가려서 키캡만 보이게 — 그 부분 그림은 옆면에 눌러 담아 보여줌
   paintKeycapMockup(c, canvasLogicalW, canvasLogicalH, shape, Math.min(scale.scaleX, scale.scaleY), {
-    outsideAlpha: 0,
+    outsideAlpha: 1,
+    wallSource: canvas,
+    wallShade: 0.45,
   });
   // 중앙 맞춤 가이드는 음영에 가려지지 않게 맨 위에
   if (typeof drawCenterGuide === "function") drawCenterGuide(c);
@@ -203,6 +206,66 @@ function drawKeycapMockup() {
 // 이미 시안이 그려진 화면 위에 키캡 음영을 얹는다. c는 논리 좌표(0~W, 0~H)로 스케일된 상태여야 한다.
 // blurScale: 그림자 blur는 transform 영향을 안 받으므로 실제 픽셀 배율을 따로 받는다.
 // opts.showSafe=false: 빨간 안전선 생략 (시안 리스트 썸네일용)
+/* 목업 옆면에 "실제로 옆면에 찍히는 정도" 보여주기
+ * 옆면 띠를 반으로 나눠서
+ *  - 윗면 쪽 절반  ← 윗면(안쪽 선) ~ 가이드선(바깥 선) 사이 그림
+ *  - 바깥쪽 절반   ← 가이드선 ~ 캔버스 끝 그림
+ * 을 눌러 담아 그린다. 그래서 가이드선까지만 채운 시안은 옆면이 절반만 차 보이고(나머지는 빈 곳 = 체크무늬/흰색),
+ * 캔버스를 끝까지 채운 시안은 옆면이 끝까지 차 보인다.
+ * source: 시안이 그려진 캔버스/이미지 (논리 크기 W×H를 source.width×source.height 픽셀로 가짐) */
+function paintKeycapWallsFromSource(c, W, H, shape, source) {
+  const o = shape.outerBox;
+  const i = shape.innerBox;
+  const rx = (source.width || W) / W;
+  const ry = (source.height || H) / H;
+  const oR = o.x + o.w;
+  const oB = o.y + o.h;
+  const iR = i.x + i.w;
+  const iB = i.y + i.h;
+  const midT = (o.y + i.y) / 2;
+  const midB = (oB + iB) / 2;
+  const midL = (o.x + i.x) / 2;
+  const midR = (oR + iR) / 2;
+
+  const ring = new Path2D();
+  ring.addPath(shape.outer);
+  ring.addPath(shape.inner);
+
+  // [옆면 사다리꼴, [원본 영역 → 그릴 영역], ...]  (원본 · 그릴 영역은 [x, y, w, h], 논리 좌표)
+  const walls = [
+    [[[o.x, o.y], [oR, o.y], [iR, i.y], [i.x, i.y]], [
+      [[o.x, o.y, o.w, i.y - o.y], [o.x, midT, o.w, i.y - midT]], // 윗면 쪽 절반 ← 가이드선 안쪽
+      [[0, 0, W, o.y], [o.x, o.y, o.w, midT - o.y]], // 바깥쪽 절반 ← 가이드선 바깥 ~ 캔버스 끝
+    ]],
+    [[[o.x, oB], [oR, oB], [iR, iB], [i.x, iB]], [
+      [[o.x, iB, o.w, oB - iB], [o.x, iB, o.w, midB - iB]],
+      [[0, oB, W, H - oB], [o.x, midB, o.w, oB - midB]],
+    ]],
+    [[[o.x, o.y], [i.x, i.y], [i.x, iB], [o.x, oB]], [
+      [[o.x, o.y, i.x - o.x, o.h], [midL, o.y, i.x - midL, o.h]],
+      [[0, 0, o.x, H], [o.x, o.y, midL - o.x, o.h]],
+    ]],
+    [[[oR, o.y], [iR, i.y], [iR, iB], [oR, oB]], [
+      [[iR, o.y, oR - iR, o.h], [iR, o.y, midR - iR, o.h]],
+      [[oR, 0, W - oR, H], [midR, o.y, oR - midR, o.h]],
+    ]],
+  ];
+
+  c.save();
+  c.clip(ring, "evenodd");
+  walls.forEach(([pts, parts]) => {
+    c.save();
+    rectTrapezoid(c, pts);
+    c.clip();
+    parts.forEach(([src, dst]) => {
+      if (src[2] <= 0 || src[3] <= 0 || dst[2] <= 0 || dst[3] <= 0) return;
+      c.drawImage(source, src[0] * rx, src[1] * ry, src[2] * rx, src[3] * ry, dst[0], dst[1], dst[2], dst[3]);
+    });
+    c.restore();
+  });
+  c.restore();
+}
+
 function paintKeycapMockup(c, W, H, shape, blurScale = 1, opts = {}) {
   const o = shape.outerBox;
   const i = shape.innerBox;
@@ -226,6 +289,9 @@ function paintKeycapMockup(c, W, H, shape, blurScale = 1, opts = {}) {
   c.fillStyle = "#ffffff";
   c.fill(shape.outer);
   c.restore();
+
+  /* 2-1) 옆면에 실제로 찍히는 정도 (가이드선까지 = 절반, 캔버스 끝까지 = 전부) */
+  if (opts.wallSource) paintKeycapWallsFromSource(c, W, H, shape, opts.wallSource);
 
   /* 3) 옆면: 바깥~안쪽 사이를 위/아래/좌/우 4개의 경사면으로 나눠 음영 */
   const ring = new Path2D();
@@ -261,6 +327,8 @@ function paintKeycapMockup(c, W, H, shape, blurScale = 1, opts = {}) {
 
   c.save();
   c.clip(ring, "evenodd");
+  // 옆면 그림을 보여줄 때는 음영을 옅게 (그림이 덜 덮이게)
+  if (Number.isFinite(opts.wallShade)) c.globalAlpha = opts.wallShade;
   if (shape.soft) {
     // MOA: 말랑한 흰 몸통 느낌 — 아래쪽만 살짝 그늘, 위는 밝게, 좌우는 아주 옅게
     const v = c.createLinearGradient(0, o.y, 0, o.y + o.h);
@@ -459,7 +527,7 @@ function renderKeycapMockupThumb(source, profile, capType, options = {}) {
     c.setTransform(scale, 0, 0, scale, -crop.x * scale, -crop.y * scale);
     c.drawImage(source, 0, 0, size.w, size.h);
     // 키캡 바깥(여백)도 캔버스처럼 실제 배경색 그대로
-    paintKeycapMockup(c, size.w, size.h, shape, scale, { showSafe: false, outsideAlpha: 0 });
+    paintKeycapMockup(c, size.w, size.h, shape, scale, { showSafe: false, outsideAlpha: 1, wallSource: source, wallShade: 0.45 });
 
     return { dataUrl: out.toDataURL("image/png"), aspect: crop.w / crop.h };
   } catch (e) {
