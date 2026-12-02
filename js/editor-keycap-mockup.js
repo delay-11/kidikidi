@@ -193,9 +193,11 @@ function drawKeycapMockup() {
 
   // 에디터에서는 키캡 밖(캔버스 부분)도 덮지 않고 실제 배경색 그대로 보여줌
   // (예전엔 옅게 덮어서 배경색보다 연한 색으로 보였음)
+  // 키캡 밖(캔버스 부분)은 가려서 키캡만 보이게 — 그 부분 그림은 옆면에 눌러 담아 보여줌
   paintKeycapMockup(c, canvasLogicalW, canvasLogicalH, shape, Math.min(scale.scaleX, scale.scaleY), {
-    outsideAlpha: 0,
+    outsideAlpha: 1,
     wallSource: canvas,
+    wallShade: 0.45,
   });
   // 중앙 맞춤 가이드는 음영에 가려지지 않게 맨 위에
   if (typeof drawCenterGuide === "function") drawCenterGuide(c);
@@ -325,6 +327,8 @@ function paintKeycapMockup(c, W, H, shape, blurScale = 1, opts = {}) {
 
   c.save();
   c.clip(ring, "evenodd");
+  // 옆면 그림을 보여줄 때는 음영을 옅게 (그림이 덜 덮이게)
+  if (Number.isFinite(opts.wallShade)) c.globalAlpha = opts.wallShade;
   if (shape.soft) {
     // MOA: 말랑한 흰 몸통 느낌 — 아래쪽만 살짝 그늘, 위는 밝게, 좌우는 아주 옅게
     const v = c.createLinearGradient(0, o.y, 0, o.y + o.h);
@@ -523,7 +527,7 @@ function renderKeycapMockupThumb(source, profile, capType, options = {}) {
     c.setTransform(scale, 0, 0, scale, -crop.x * scale, -crop.y * scale);
     c.drawImage(source, 0, 0, size.w, size.h);
     // 키캡 바깥(여백)도 캔버스처럼 실제 배경색 그대로
-    paintKeycapMockup(c, size.w, size.h, shape, scale, { showSafe: false, outsideAlpha: 0, wallSource: source });
+    paintKeycapMockup(c, size.w, size.h, shape, scale, { showSafe: false, outsideAlpha: 1, wallSource: source, wallShade: 0.45 });
 
     return { dataUrl: out.toDataURL("image/png"), aspect: crop.w / crop.h };
   } catch (e) {
