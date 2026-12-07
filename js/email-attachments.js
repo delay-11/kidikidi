@@ -23,67 +23,93 @@ function isLaserOriginalAttachTarget(item) {
 }
 
 /* =========================================================
- * 레이저 원본파일 첨부 압축
- * - 수정 이유: EmailJS 요금제(Professional)의 첨부 용량 한도가 2MB로
- *   업로드 허용 크기(15MB)보다 훨씬 작아서, 원본파일을 그대로 첨부하면
- *   회사 메일이 거의 항상 용량 초과로 실패했음. 화질을 약간 타협해서라도
- *   무조건 실패하는 것보다는 압축해서 보내는 쪽을 선택 (사용자 확인 완료).
- * - base64로 인코딩하면 실제 전송 용량이 원본보다 약 37% 커지므로,
- *   목표 용량(targetMaxBytes)은 base64 변환 후 기준으로 역산해서 확인.
+ * 레이저 원본파일 첨부 준비
+ * - EmailJS(Professional) 첨부 한도가 2MB라 업로드 원본(최대 15MB)을 그대로
+ *   못 보내는 경우가 많음. 화질을 최대한 지키는 순서로 시도:
+ *   1) 원본 파일이 남은 용량(budgetBase64) 안이면 원본 그대로 (손실 없음)
+ *   2) 같은 해상도로 WebP 95%~70% (투명 배경 유지)
+ *   3) 그래도 크면 해상도를 단계적으로 줄이며 2) 반복
+ *   WebP를 못 만드는 브라우저(아이폰 Safari 등)는 흰 배경 JPEG로 같은 순서
+ * - 수정 이유: 예전에는 원본 크기와 상관없이 항상 2200px 이하 JPEG(화질
+ *   85%→35%)로 바꿔서, 작은 원본도 손실이 생기고 투명 배경이 흰색이 됐음
+ * - budgetBase64는 base64 글자 수 기준 (EmailJS 첨부 용량 계산과 같은 기준)
 ========================================================= */
-function estimateBase64Bytes(dataUrl) {
-  const base64 = dataUrlToBase64(dataUrl);
-  return Math.ceil((base64.length * 3) / 4);
+const ORIGINAL_WEBP_QUALITIES = [0.95, 0.9, 0.85, 0.8, 0.7];
+const ORIGINAL_JPEG_QUALITIES = [0.92, 0.85, 0.75, 0.65];
+const ORIGINAL_MAX_SIDE = 4000;
+const ORIGINAL_MIN_SIDE = 700;
+
+function getOriginalFileExt(file) {
+  const type = String(file?.type || "").toLowerCase();
+  if (type === "image/png") return "png";
+  if (type === "image/webp") return "webp";
+  if (type === "image/jpeg") return "jpg";
+  const m = /\.([a-z0-9]{2,5})$/i.exec(String(file?.name || ""));
+  return m ? m[1].toLowerCase() : "jpg";
 }
 
-async function compressFileForEmailAttachment(
-  file,
-  targetMaxBytes = 900 * 1024,
-  maxDimension = 2200,
-) {
+async function prepareOriginalFileForEmail(file, budgetBase64) {
   if (!file) return null;
 
   const srcDataUrl = await readFileAsDataURL(file);
+  const srcBase64 = dataUrlToBase64(srcDataUrl);
+
+  if (srcBase64.length <= budgetBase64) {
+    return { base64: srcBase64, ext: getOriginalFileExt(file), reencoded: false };
+  }
+
   const img = await createImageFromSrc(srcDataUrl);
+  let longSide = Math.min(ORIGINAL_MAX_SIDE, Math.max(img.width, img.height));
+  let last = null;
 
-  let targetWidth = img.width;
-  let targetHeight = img.height;
+  while (true) {
+    const ratio = longSide / Math.max(img.width, img.height);
+    const w = Math.max(1, Math.round(img.width * ratio));
+    const h = Math.max(1, Math.round(img.height * ratio));
 
-  if (targetWidth > maxDimension || targetHeight > maxDimension) {
-    const ratio = Math.min(maxDimension / targetWidth, maxDimension / targetHeight);
-    targetWidth = Math.max(1, Math.round(targetWidth * ratio));
-    targetHeight = Math.max(1, Math.round(targetHeight * ratio));
+    const off = document.createElement("canvas");
+    off.width = w;
+    off.height = h;
+    const offCtx = off.getContext("2d");
+    if (!offCtx) return last;
+    offCtx.imageSmoothingEnabled = true;
+    offCtx.imageSmoothingQuality = "high";
+    offCtx.drawImage(img, 0, 0, w, h);
+
+    if (canvasSupportsWebp()) {
+      for (const quality of ORIGINAL_WEBP_QUALITIES) {
+        const dataUrl = off.toDataURL("image/webp", quality);
+        last = { base64: dataUrlToBase64(dataUrl), ext: "webp", reencoded: true };
+        if (last.base64.length <= budgetBase64) return last;
+      }
+    } else {
+      for (const quality of ORIGINAL_JPEG_QUALITIES) {
+        const dataUrl = canvasToJpegDataUrl(off, quality);
+        last = { base64: dataUrlToBase64(dataUrl), ext: "jpg", reencoded: true };
+        if (last.base64.length <= budgetBase64) return last;
+      }
+    }
+
+    off.width = 0;
+    off.height = 0;
+    if (longSide <= ORIGINAL_MIN_SIDE) return last;
+    longSide = Math.max(ORIGINAL_MIN_SIDE, Math.round(longSide * 0.8));
   }
+}
 
-  const off = document.createElement("canvas");
-  off.width = targetWidth;
-  off.height = targetHeight;
-
-  const offCtx = off.getContext("2d");
-  if (!offCtx) return null;
-
-  // JPEG는 투명 배경이 없어서, 투명 원본이 검게 찍히지 않도록 흰 배경을 먼저 채움
-  offCtx.fillStyle = "#ffffff";
-  offCtx.fillRect(0, 0, targetWidth, targetHeight);
-  offCtx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
-  let quality = 0.85;
-  let outDataUrl = off.toDataURL("image/jpeg", quality);
-
-  while (estimateBase64Bytes(outDataUrl) > targetMaxBytes && quality > 0.35) {
-    quality -= 0.1;
-    outDataUrl = off.toDataURL("image/jpeg", quality);
+/* =========================================================
+ * 이 브라우저가 canvas를 WebP로 저장할 수 있는지 (아이폰 Safari 등은 불가)
+ * - 못 하면 toDataURL이 PNG를 돌려줌
+========================================================= */
+let __canvasWebpSupported = null;
+function canvasSupportsWebp() {
+  if (__canvasWebpSupported === null) {
+    const c = document.createElement("canvas");
+    c.width = 2;
+    c.height = 2;
+    __canvasWebpSupported = c.toDataURL("image/webp").startsWith("data:image/webp");
   }
-
-  // 화질을 최대한 낮춰도 여전히 크면, 해상도를 한 단계 더 줄여서 재시도
-  if (estimateBase64Bytes(outDataUrl) > targetMaxBytes && maxDimension > 700) {
-    return compressFileForEmailAttachment(file, targetMaxBytes, Math.round(maxDimension * 0.7));
-  }
-
-  return {
-    dataUrl: outDataUrl,
-    base64: dataUrlToBase64(outDataUrl),
-  };
+  return __canvasWebpSupported;
 }
 
 /* =========================================================
@@ -304,8 +330,8 @@ function getCachedItemThumbnailDataUrl(item) {
 }
 
 /* =========================================================
- * 시안을 PNG(필요시 JPEG) data URL로 렌더링 - 용량 초과 시 무조건 접수되도록
- * 화질(압축)만 낮춰 재시도
+ * 시안을 PNG(필요시 WebP, 그것도 안 되면 JPEG) data URL로 렌더링 - 용량 초과 시
+ * 무조건 접수되도록 해상도는 그대로 두고 압축만 바꿔 재시도
  * - 수정 이유: 기본 규격(330x330)은 화질을 위해 3배 확대해서 내보내는데,
  *   사진처럼 디테일이 많은 이미지는 이 PNG 자체가 이메일 배치 용량
  *   기준(EMAIL_ATTACHMENT_BATCH_MAX_BYTES)을 넘을 수 있음. 레이저
@@ -321,7 +347,7 @@ function getCachedItemThumbnailDataUrl(item) {
  *   (레이저 원본파일 압축과 동일한 방식) - 접수는 보장되면서 규격별
  *   픽셀 크기(그리고 인쇄 시 맞춰야 하는 배율)는 항상 일정하게 유지됨.
 ========================================================= */
-async function renderItemToPngDataUrl(item) {
+async function renderItemToPngDataUrl(item, maxBase64 = EMAIL_ATTACHMENT_BATCH_MAX_BYTES) {
   await waitForDesignFontsReady();
 
   const profile = safeTrim(item?.profile) || "OEM";
@@ -334,20 +360,30 @@ async function renderItemToPngDataUrl(item) {
   const canvas = await renderItemToCanvasAtScale(item, size, exportScale);
   const dataUrl = canvas.toDataURL("image/png");
 
-  if (dataUrlToBase64(dataUrl).length <= EMAIL_ATTACHMENT_BATCH_MAX_BYTES) {
+  if (dataUrlToBase64(dataUrl).length <= maxBase64) {
     return dataUrl;
   }
 
-  // 수정 이유: 접수 자체는 무조건 되어야 하므로 마지막 수단으로, 해상도는
-  // 그대로 둔 채 JPEG 화질만 단계적으로 낮춰서 기준 용량 안에 들어오게 만든다.
-  let quality = 0.85;
+  // 수정 이유: 예전에는 PNG가 넘치면 바로 JPEG(85%→25%)로 바꿔서 화질이 크게
+  // 떨어지고 투명 영역이 흰색이 됐음. 같은 해상도의 WebP는 같은 용량에서
+  // 화질이 훨씬 좋고 투명도도 유지되므로 먼저 시도 (95%면 육안상 원본과 같음)
+  if (canvasSupportsWebp()) {
+    for (const quality of [0.95, 0.9, 0.85, 0.8, 0.7, 0.6, 0.5]) {
+      const webpDataUrl = canvas.toDataURL("image/webp", quality);
+      if (dataUrlToBase64(webpDataUrl).length <= maxBase64) {
+        console.warn(`[PNG 용량 초과, WebP 화질 ${quality}로 변환(해상도 유지)]`);
+        return webpDataUrl;
+      }
+    }
+  }
+
+  // WebP를 못 만드는 브라우저(아이폰 Safari 등) 또는 WebP로도 넘칠 때:
+  // 접수 자체는 무조건 되어야 하므로 해상도는 그대로 둔 채 JPEG 화질만 낮춤
+  let quality = 0.92;
   let jpegDataUrl = canvasToJpegDataUrl(canvas, quality);
 
-  while (
-    dataUrlToBase64(jpegDataUrl).length > EMAIL_ATTACHMENT_BATCH_MAX_BYTES &&
-    quality > 0.25
-  ) {
-    quality -= 0.1;
+  while (dataUrlToBase64(jpegDataUrl).length > maxBase64 && quality > 0.25) {
+    quality -= 0.07;
     jpegDataUrl = canvasToJpegDataUrl(canvas, quality);
   }
 
@@ -451,13 +487,23 @@ async function buildAttachmentFileList(orderNo = "order", onItemDone = null) {
 
     let filename = getItemDisplayName(item, items);
 
+    const originalFiles = Array.isArray(item?.originalFiles)
+      ? item.originalFiles.filter(Boolean)
+      : [];
+    const willAttachOriginals = isLaserOriginalAttachTarget(item) && originalFiles.length > 0;
+
     // 수정 이유: 어느 시안에서 렌더링이 실패했는지 알 수 있도록 원본
     // 오류 메시지 앞에 시안 파일명을 붙여서 다시 던짐 - 이 예외는
     // sendOrderEmails()까지 전파되어 getDesignSubmitFailMessage()의
     // 안내 문구에 그대로 노출됨
     let dataUrl;
     try {
-      dataUrl = await renderItemToPngDataUrl(item);
+      // 레이저 원본파일이 함께 붙는 시안은 시안 이미지가 용량을 다 쓰지 않도록
+      // 절반까지만 쓰고(넘치면 WebP), 나머지를 원본파일에 나눠줌
+      dataUrl = await renderItemToPngDataUrl(
+        item,
+        willAttachOriginals ? Math.floor(EMAIL_ATTACHMENT_BATCH_MAX_BYTES * 0.5) : EMAIL_ATTACHMENT_BATCH_MAX_BYTES,
+      );
     } catch (err) {
       throw new Error(`[${filename}] 시안 이미지 생성 실패: ${err?.message || err}`);
     }
@@ -466,6 +512,8 @@ async function buildAttachmentFileList(orderNo = "order", onItemDone = null) {
     // 실제 포맷(.jpg)에 맞게 바꿔줘야 확장자와 내용이 어긋나지 않음
     if (dataUrl.startsWith("data:image/jpeg")) {
       filename = filename.replace(/\.png$/i, ".jpg");
+    } else if (dataUrl.startsWith("data:image/webp")) {
+      filename = filename.replace(/\.png$/i, ".webp");
     }
 
     // 수정 이유: 시안 요약(items_summary_html)에 넣을 썸네일을 여기서
@@ -485,11 +533,14 @@ async function buildAttachmentFileList(orderNo = "order", onItemDone = null) {
     // 개일 수 있음 - 예전에는 마지막에 활성이었던 이미지 1개만 저장돼서
     // 나머지 원본파일이 메일에서 통째로 누락됐음. 이제 업로드된 원본파일을
     // 전부 순회하며 각각 압축/첨부한다.
-    const originalFiles = Array.isArray(item?.originalFiles)
-      ? item.originalFiles.filter(Boolean)
-      : [];
+    if (willAttachOriginals) {
+      // 시안 이미지를 뺀 남은 용량을 원본파일 수만큼 나눔 (최소 200KB 정도는 시도)
+      const pngWeightForBudget = currentItemFiles.reduce((sum, f) => sum + f.file.length, 0);
+      const originalBudget = Math.max(
+        270_000,
+        Math.floor((EMAIL_ATTACHMENT_BATCH_MAX_BYTES - pngWeightForBudget) / originalFiles.length),
+      );
 
-    if (isLaserOriginalAttachTarget(item) && originalFiles.length) {
       // 오리지널 파일 번호는 같은 시안의 PNG 파일명과 항상 같은 번호가
       // 붙도록 getItemGroupSeq()로 동일하게 계산 (프로파일/규격별 순번)
       const groupSeq = String(getItemGroupSeq(item, items)).padStart(2, "0");
@@ -506,18 +557,18 @@ async function buildAttachmentFileList(orderNo = "order", onItemDone = null) {
           `${safeFilePart(item.profile)}_` +
           `${safeFilePart(getCapTypeFileText(item.capType))}_` +
           `${groupSeq}` +
-          `_original${subIndexSuffix}.jpg`;
+          `_original${subIndexSuffix}`;
 
-        // 수정 이유: EmailJS 첨부 용량(2MB) 안에 들어가도록 원본파일을
-        // 압축해서 JPEG로 첨부함 - 실제 원본 파일 자체가 훼손되는 건 아니고
-        // 메일에 실리는 사본만 압축됨
+        // 수정 이유: EmailJS 첨부 용량(2MB) 안에 들어가도록, 용량 안이면 원본
+        // 그대로, 넘치면 WebP(못 하면 JPEG)로 줄여서 첨부함 - 실제 원본 파일
+        // 자체가 훼손되는 건 아니고 메일에 실리는 사본만 압축됨
         // 원본파일 압축 단계에서 예외가 나면(예: 파일을 다시 읽지 못하는
         // 경우) 이 파일 하나 때문에 시안 접수 전체가 막혔음. 원본파일은
         // 참고용 첨부일 뿐이므로 실패해도 나머지 원본파일/PNG 시안 첨부는
         // 그대로 진행하고, 실패한 파일만 건너뛴다.
         let compressed = null;
         try {
-          compressed = await compressFileForEmailAttachment(originalFile);
+          compressed = await prepareOriginalFileForEmail(originalFile, originalBudget);
         } catch (err) {
           console.warn("[레이저 원본파일 첨부 실패, 건너뜀]", originalFile?.name, err);
           skippedOriginals.push({
@@ -532,7 +583,7 @@ async function buildAttachmentFileList(orderNo = "order", onItemDone = null) {
 
         if (compressed?.base64) {
           compressedEntries.push({
-            filename: originalFilename,
+            filename: `${originalFilename}.${compressed.ext}`,
             file: compressed.base64,
             isOriginal: true,
             fileIdx,
