@@ -260,10 +260,11 @@ function makeCartThumb(item) {
   if (mockupUrl) {
     const aspect = Number(item.design.mockupThumbAspect) || 1;
     const isWide = aspect >= 2;
-    // 썸네일 칸의 남는 부분도 시안 배경색으로 채워서 여백이 배경과 이어지게
+    // 목업 이미지의 키캡 밖은 옅은 회색(#f4f5f7)으로 가려져 있으므로, 썸네일 칸의 남는 부분도
+    // CSS 기본 회색 그대로 둔다. (예전처럼 시안 배경색을 깔면 좌우에 배경색 띠가 생겼음)
     const style = isWide
-      ? `aspect-ratio:${aspect.toFixed(3)};width:min(100%, ${Math.round(aspect * 60)}px);background:${bg};`
-      : `aspect-ratio:${aspect.toFixed(3)};height:64px;width:auto;background:${bg};`;
+      ? `aspect-ratio:${aspect.toFixed(3)};width:min(100%, ${Math.round(aspect * 60)}px);`
+      : `aspect-ratio:${aspect.toFixed(3)};height:64px;width:auto;`;
     return `
       <div class="cartThumb cartThumbMockup${isWide ? " is-wide" : ""}" style="${style}">
         <img src="${mockupUrl}" alt="시안 키캡 목업" />
